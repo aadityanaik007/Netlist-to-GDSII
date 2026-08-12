@@ -72,3 +72,22 @@ extra:
     variables: {CLOCK_PERIOD_NS: 0.35}
   - name: clk0p30
     variables: {CLOCK_PERIOD_NS: 0.30}
+
+  # --- routing-resource pressure: ATTEMPTED AND ABANDONED -------------------
+  # Congestion *overflow* is 0 in every run: gcd has 637 nets in a 35x35 um die
+  # with 10 metal layers, and peak track usage only reaches ~26%. The design
+  # simply cannot exhaust routing resources, so that metric never varies.
+  #
+  # I tried to create real routing pressure by taking metal layers away
+  # (MAX_ROUTING_LAYER=metal5/4/3, with MIN_CLK_ROUTING_LAYER lowered to match,
+  # since nangate45 pins the clock to metal4 and OpenROAD rejects the floorplan
+  # outright otherwise: "ODB-0137 ... min routing layer is greater than max").
+  #
+  # All three crashed OpenROAD's detailed router:
+  #     drt::FlexDRWorker::initMazeCost_connFig()  -> abort
+  #
+  # So the axis is removed rather than left in the matrix as a guaranteed
+  # failure. Two things were still worth the attempt: it exposed the
+  # command-line precedence bug (BUILD_JOURNAL Step 18), and it established
+  # that overflow is inert *because of the design's size*, not because of a
+  # measurement error. See BUILD_JOURNAL Step 19.

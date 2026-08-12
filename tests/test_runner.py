@@ -26,13 +26,16 @@ class StubInvoker:
         self._config = config
         self.outcome = outcome
         self.calls: list[str] = []
+        self.command_line_variables: dict[str, dict[str, str]] = {}
         self.preflight_calls = 0
 
     def preflight(self) -> None:
         self.preflight_calls += 1
 
-    def run(self, design_config_path, flow_variant, stdout_path, stderr_path, **_):
+    def run(self, design_config_path, flow_variant, stdout_path, stderr_path,
+            extra_variables=None, **_):
         self.calls.append(flow_variant)
+        self.command_line_variables[flow_variant] = dict(extra_variables or {})
         stdout_path.parent.mkdir(parents=True, exist_ok=True)
         stdout_path.write_text(f"fake ORFS run for {flow_variant}\n", encoding="utf-8")
         stderr_path.write_text("", encoding="utf-8")
@@ -86,6 +89,42 @@ def test_each_experiment_gets_its_own_generated_config(flow_config) -> None:
     assert "export CORE_UTILIZATION = 50" in (
         flow_config.paths.generated_configs / "util50.mk"
     ).read_text(encoding="utf-8")
+
+
+def test_overrides_are_also_passed_on_the_make_command_line(flow_config) -> None:
+    """Guards the bug where a platform config silently clobbered an override.
+
+    ORFS includes DESIGN_CONFIG early but the platform config late, and platform
+    configs assign unconditionally -- so an override living only in config.mk is
+    ignored. GNU Make gives command-line variables the highest precedence, so
+    they must be passed there too.
+    """
+    stub = StubInvoker(flow_config)
+    ExperimentRunner(flow_config, invoker=stub).run_all(_matrix())
+
+    passed = stub.command_line_variables["util50"]
+    assert passed["CORE_UTILIZATION"] == "50"
+    # Common variables ride along too, for the same precedence reason.
+    assert passed["LEC_CHECK"] == "0"
+
+
+def test_command_line_variables_include_derived_ones(flow_config) -> None:
+    from pdflow.experiments import Experiment
+
+    cache = flow_config.paths.generated_configs / "sdc"
+    cache.mkdir(parents=True)
+    (cache / f"_base_{flow_config.design.platform}_{flow_config.design.name}.sdc").write_text(
+        "set clk_period 0.46\n", encoding="utf-8"
+    )
+
+    stub = StubInvoker(flow_config)
+    runner = ExperimentRunner(flow_config, invoker=stub)
+    runner.run_one(Experiment("clk0p35", {"CLOCK_PERIOD_NS": "0.35"}))
+
+    passed = stub.command_line_variables["clk0p35"]
+    assert passed["SDC_FILE"] == "/configs/sdc/clk0p35.sdc"
+    # The derived parameter itself is not an ORFS variable and must not leak.
+    assert "CLOCK_PERIOD_NS" not in passed
 
 
 def test_status_json_is_persisted_with_runtimes(flow_config) -> None:

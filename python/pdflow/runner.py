@@ -257,12 +257,31 @@ class ExperimentRunner:
             started_at=_now(),
         )
 
+        # Every override is ALSO passed on the make command line, not just written
+        # into the generated config.mk.
+        #
+        # Reason: ORFS includes DESIGN_CONFIG at Makefile:89 but includes the
+        # *platform* config later, from scripts/variables.mk:40. Platform configs
+        # assign unconditionally (`export MAX_ROUTING_LAYER = metal10`), so they
+        # clobber anything a design config set -- no placement inside config.mk
+        # can win. GNU Make gives command-line variables the highest precedence
+        # of all, so this is the only assignment that reliably survives.
+        #
+        # config.mk remains the human-readable record of the experiment and still
+        # works standalone; the command line just guarantees precedence.
+        command_line_variables = {
+            **config.flow.common_variables,
+            **experiment.orfs_variables(),
+            **extra_variables,
+        }
+
         logger.info("running %s  [%s]", experiment.exp_id, experiment.describe())
         result: InvocationResult = self._invoker.run(
             design_config_path=config_path,
             flow_variant=experiment.exp_id,
             stdout_path=record_dir / "stdout.log",
             stderr_path=record_dir / "stderr.log",
+            extra_variables=command_line_variables,
         )
 
         record.finished_at = _now()
