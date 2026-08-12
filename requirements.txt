@@ -1,0 +1,10 @@
+# Python dependencies for the orchestration layer, dashboard and UI.
+#
+# OpenROAD, OpenSTA, Yosys, KLayout, CMake and the C++ toolchain are NOT listed
+# here -- they all come from the `openroad/orfs` Docker image, so nothing has to
+# be installed locally for them.
+
+PyYAML>=6.0        # configuration files
+matplotlib>=3.7    # dashboard plots
+streamlit>=1.30    # the UI
+pytest>=7.4        # tests
