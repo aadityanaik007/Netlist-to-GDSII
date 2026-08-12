@@ -1,0 +1,175 @@
+{
+  "_comment": [
+    "Scoring model for cpp/build/pd_analyzer (pass with --weights).",
+    "",
+    "This file reproduces the analyzer's built-in defaults, so it is both a",
+    "working example and the place to edit if you want to re-prioritise.",
+    "",
+    "Group weights are NORMALISED, so they may be written as 45/20/18/12/5 or as",
+    "0.45/0.20/0.18/0.12/0.05 -- both give the same result. Within a group, each",
+    "metric's `share` is normalised the same way.",
+    "",
+    "  effective weight = (group weight / total group weight)",
+    "                   * (metric share / total share in that group)",
+    "",
+    "`direction` is the single most error-prone field: getting it backwards",
+    "produces a confident, wrong answer. Each entry states why its direction is",
+    "correct.",
+    "",
+    "Metrics listed under `informational` are shown in the comparison table but",
+    "never scored."
+  ],
+
+  "groups": {
+    "timing": {
+      "weight": 0.45,
+      "description": "Does the chip run at the required clock speed? A design that misses timing is not shippable, so this dominates."
+    },
+    "congestion": {
+      "weight": 0.20,
+      "description": "Is there enough room for the router to physically fit all the wires?"
+    },
+    "wirelength": {
+      "weight": 0.18,
+      "description": "Total length of routed metal. Shorter wires mean less delay and less switching power."
+    },
+    "runtime": {
+      "weight": 0.12,
+      "description": "How long the tool took. Matters for design-team iteration speed, not for the manufactured chip."
+    },
+    "ppa": {
+      "weight": 0.05,
+      "description": "Power and area -- the classic PPA axes not already covered by timing."
+    }
+  },
+
+  "metrics": [
+    {
+      "key": "wns_ns",
+      "label": "WNS(ns)",
+      "group": "timing",
+      "direction": "higher_is_better",
+      "share": 0.40,
+      "required": true,
+      "rationale": "Worst Negative Slack is the single worst timing path. It is <= 0 when a path is too slow, and 0 or positive when timing is met. Larger (closer to or above zero) is better."
+    },
+    {
+      "key": "tns_ns",
+      "label": "TNS(ns)",
+      "group": "timing",
+      "direction": "higher_is_better",
+      "share": 0.30,
+      "required": true,
+      "rationale": "Total Negative Slack sums the violation of every failing endpoint, showing how widespread the problem is. It is <= 0, so larger (closer to zero) is better."
+    },
+    {
+      "key": "setup_violations",
+      "label": "setupV",
+      "group": "timing",
+      "direction": "lower_is_better",
+      "share": 0.15,
+      "required": false,
+      "rationale": "Count of endpoints where data arrives too late. Fewer is better; zero is required to ship."
+    },
+    {
+      "key": "hold_violations",
+      "label": "holdV",
+      "group": "timing",
+      "direction": "lower_is_better",
+      "share": 0.15,
+      "required": false,
+      "rationale": "Count of endpoints where data arrives too early and races the clock. Hold violations break the chip at ANY frequency, so zero is mandatory."
+    },
+
+    {
+      "key": "congestion_total_usage_pct",
+      "label": "cong%",
+      "group": "congestion",
+      "direction": "lower_is_better",
+      "share": 0.60,
+      "required": true,
+      "rationale": "Percentage of available routing tracks the global router consumed. Lower leaves headroom for detailed routing and late engineering changes."
+    },
+    {
+      "key": "congestion_overflow_total",
+      "label": "ovfl",
+      "group": "congestion",
+      "direction": "lower_is_better",
+      "share": 0.40,
+      "required": false,
+      "rationale": "Number of routing tiles demanding more wiring tracks than physically exist. Any overflow above zero means the router is being asked for the impossible somewhere."
+    },
+
+    {
+      "key": "detailed_route_wirelength_um",
+      "label": "WL(um)",
+      "group": "wirelength",
+      "direction": "lower_is_better",
+      "share": 1.0,
+      "required": true,
+      "rationale": "Total metal actually routed. Shorter wires charge less capacitance, so they are faster and burn less dynamic power."
+    },
+
+    {
+      "key": "runtime_total_s",
+      "label": "time(s)",
+      "group": "runtime",
+      "direction": "lower_is_better",
+      "share": 1.0,
+      "required": true,
+      "rationale": "End-to-end wall-clock time. Lower is better purely for engineering iteration speed -- it has no effect on the fabricated chip."
+    },
+
+    {
+      "key": "power_total_w",
+      "label": "power(W)",
+      "group": "ppa",
+      "direction": "lower_is_better",
+      "share": 0.60,
+      "required": false,
+      "rationale": "Total estimated power (internal + switching + leakage). Lower means less heat and longer battery life."
+    },
+    {
+      "key": "design_area_um2",
+      "label": "area(um2)",
+      "group": "ppa",
+      "direction": "lower_is_better",
+      "share": 0.40,
+      "required": false,
+      "rationale": "Silicon area occupied by cells. Smaller means more dies per wafer -- but pushing it too far causes congestion, which is exactly the tradeoff this project measures."
+    }
+  ],
+
+  "informational": [
+    {
+      "key": "achieved_utilization_pct",
+      "label": "util%",
+      "direction": "higher_is_better",
+      "rationale": "Fraction of the core area filled with cells. Reported, not scored: it is the swept parameter's direct consequence, and its effects already appear via congestion, wirelength and area."
+    },
+    {
+      "key": "drc_violations",
+      "label": "DRC",
+      "direction": "lower_is_better",
+      "rationale": "Design Rule Check violations left after routing. Reported separately because any non-zero value makes the design unmanufacturable -- a pass/fail gate, not a tradeoff."
+    },
+    {
+      "key": "fmax_mhz",
+      "label": "fmax(MHz)",
+      "direction": "higher_is_better",
+      "rationale": "Maximum frequency implied by the critical path. Reported because it is the intuitive reading of timing, but it restates WNS and would double count if scored."
+    },
+    {
+      "key": "place_density_effective",
+      "label": "dens(eff)",
+      "direction": "higher_is_better",
+      "rationale": "The placement density OpenROAD actually used, which may be higher than requested if the request was infeasible. Reported so clamped experiments are visible."
+    },
+    {
+      "key": "reached_gdsii",
+      "label": "GDS",
+      "direction": "higher_is_better",
+      "rationale": "1 when the flow produced a final GDSII layout."
+    }
+  ]
+}

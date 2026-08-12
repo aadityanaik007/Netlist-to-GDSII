@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# The experiment matrix.
+#
+# Each point becomes one isolated ORFS run (its own FLOW_VARIANT and its own
+# results/logs/reports directory), described by a generated config.mk.
+#
+# Adding a new parameter needs NO code change -- add an axis below. Any variable
+# ORFS understands (see flow/scripts/variables.yaml in the ORFS repo) works.
+# ---------------------------------------------------------------------------
+
+# Short tokens used to build experiment ids, e.g. `util60_dens0p85`.
+# Unlisted parameters fall back to their lowercased name.
+abbreviations:
+  CORE_UTILIZATION: util
+  PLACE_DENSITY: dens
+  CORE_ASPECT_RATIO: ar
+
+# Applied to every generated experiment (merged under the sweep values).
+defaults: {}
+
+sweep:
+  # product = every combination of the axes; zip = element-wise pairing.
+  method: product
+
+  # Applied to every sweep point, but NOT to `extra` entries, and never part of
+  # the experiment id (they do not vary).
+  constants:
+    # REQUIRED for PLACE_DENSITY to have any effect.
+    #
+    # ORFS's `place_density_with_lb_addon` (flow/scripts/util.tcl:184) checks
+    # PLACE_DENSITY_LB_ADDON *first*; if it is set and non-empty, PLACE_DENSITY
+    # is ignored entirely and the density is computed from the placer's uniform
+    # -density lower bound instead. The stock gcd config sets it to 0.20, which
+    # we inherit via `include`, so sweeping PLACE_DENSITY was a silent no-op
+    # until this was cleared. An empty string makes ORFS's
+    # `env_var_exists_and_non_empty` guard return false.
+    # See docs/BUILD_JOURNAL.md Step 7.
+    PLACE_DENSITY_LB_ADDON: ""
+
+  axes:
+    # CORE_UTILIZATION: what fraction of the core area the standard cells are
+    # allowed to occupy. Lower = a bigger, emptier chip (easier to route, more
+    # silicon area). Higher = a smaller, denser chip (cheaper, harder to route).
+    CORE_UTILIZATION: [50, 60, 70]
+
+    # PLACE_DENSITY: the target density the global placer spreads cells to.
+    # It must be >= the achieved core utilization or the placer cannot fit all
+    # cells. Higher density = shorter wires but more congestion risk.
+    PLACE_DENSITY: [0.70, 0.85]
+
+# One-off points appended to the sweep. Useful for keeping a reference run.
+extra:
+  - name: stock_defaults
+    # No overrides: whatever designs/nangate45/gcd/config.mk ships with
+    # (CORE_UTILIZATION=55, PLACE_DENSITY derived from PLACE_DENSITY_LB_ADDON).
+    variables: {}

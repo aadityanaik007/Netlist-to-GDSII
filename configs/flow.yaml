@@ -1,0 +1,60 @@
+# ---------------------------------------------------------------------------
+# Environment / execution configuration.
+#
+# Nothing in the Python or C++ code hardcodes a path. Every location the tools
+# read or write is derived from this file.
+# ---------------------------------------------------------------------------
+
+execution:
+  # "docker" runs OpenROAD Flow Scripts inside the official ORFS image.
+  # "native" runs it against a local ORFS clone (Linux hosts that already have
+  # OpenROAD installed). The runner supports both; docker is the default because
+  # it needs no local EDA toolchain.
+  mode: docker
+
+  docker:
+    image: openroad/orfs:latest
+    # Where ORFS lives *inside* the image.
+    orfs_root: /OpenROAD-flow-scripts
+    # Where the repo's work_home is bind-mounted *inside* the image.
+    work_mount: /work
+    # Extra flags appended to `docker run`. Kept here so CPU/memory limits can be
+    # tuned without touching code.
+    extra_args: []
+
+  native:
+    # Only used when mode == native. Path to a local OpenROAD-flow-scripts clone.
+    orfs_root: /opt/OpenROAD-flow-scripts
+
+design:
+  platform: nangate45
+  name: gcd
+  # Base design config, relative to the ORFS `flow/` directory. Generated
+  # experiment configs `include` this file and then override variables.
+  base_config: ./designs/nangate45/gcd/config.mk
+
+paths:
+  # All paths are relative to the repository root.
+  work_home: results/orfs              # ORFS WORK_HOME (logs/objects/reports/results)
+  analysis_dir: results/analysis       # our own metrics + run bookkeeping
+  generated_configs: configs/generated # per-experiment config.mk fragments
+  dashboard_dir: results/dashboard     # plots + HTML report
+
+flow:
+  # ORFS variables applied to *every* run in addition to per-experiment ones.
+  #
+  # LEC_CHECK=0 disables Logic Equivalence Checking. This is REQUIRED on CPUs
+  # without AVX-512: the bundled `kepler-formal` binary is compiled with AVX-512
+  # and dies with SIGILL ("illegal instruction") on e.g. Intel Alder Lake.
+  # LEC is a verification cross-check, not a physical-design stage -- disabling
+  # it does not change floorplan/place/CTS/route/timing results.
+  # See docs/BUILD_JOURNAL.md Step 3 for the full diagnosis.
+  common_variables:
+    LEC_CHECK: 0
+
+  # Per-run wall-clock budget. A hung ORFS run is killed rather than blocking
+  # the whole sweep.
+  timeout_seconds: 3600
+
+  # `make` target. "all" runs the complete flow through final GDSII.
+  target: all
