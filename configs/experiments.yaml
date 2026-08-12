@@ -54,3 +54,21 @@ extra:
     # No overrides: whatever designs/nangate45/gcd/config.mk ships with
     # (CORE_UTILIZATION=55, PLACE_DENSITY derived from PLACE_DENSITY_LB_ADDON).
     variables: {}
+
+  # --- target clock period -------------------------------------------------
+  # CLOCK_PERIOD_NS is a *derived* parameter: it is not an ORFS Make variable.
+  # The runner rewrites the design's SDC (`set clk_period ...`) and points
+  # SDC_FILE at the generated copy. Because ORFS derives clock_period.txt from
+  # SDC_FILE and feeds it to ABC, this re-targets synthesis as well as
+  # place-and-route.
+  #
+  # gcd ships with a 0.46 ns clock and meets it with ~0.02 ns to spare, so the
+  # utilization/density sweep alone leaves timing at WNS = TNS = 0 and unable to
+  # discriminate between candidates. Asking for a faster clock is what makes the
+  # timing metrics actually bite.
+  - name: clk0p40
+    variables: {CLOCK_PERIOD_NS: 0.40}
+  - name: clk0p35
+    variables: {CLOCK_PERIOD_NS: 0.35}
+  - name: clk0p30
+    variables: {CLOCK_PERIOD_NS: 0.30}

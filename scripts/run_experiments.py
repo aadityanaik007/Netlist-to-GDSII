@@ -93,8 +93,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    {experiment.exp_id:<24} {experiment.describe()}")
         if to_run:
             sample = to_run[0]
+            # Resolve derived parameters (without writing files) so the preview
+            # matches exactly what a real run would use.
+            derived = runner.resolve_derived_parameters(sample, write_files=False)
             print(f"\n--- generated config for {sample.exp_id} ---")
-            print(render_config_mk(sample, config.design, config.flow.common_variables))
+            print(
+                render_config_mk(
+                    sample, config.design, config.flow.common_variables, derived
+                )
+            )
             invoker = OrfsInvoker(config)
             command = invoker.build_command(
                 config.paths.generated_configs / sample.config_filename(),

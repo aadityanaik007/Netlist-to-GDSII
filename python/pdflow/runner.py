@@ -29,6 +29,7 @@ from .experiments import Experiment, ExperimentMatrix, write_config_mk
 from .orfs import InvocationResult, OrfsInvoker, format_command
 from .parsers import parse_stage_trailer, summarise_runtimes
 from .paths import run_record_dir, variant_paths
+from .sdc import write_experiment_sdc
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +186,52 @@ class ExperimentRunner:
                 shutil.rmtree(directory, ignore_errors=True)
                 logger.debug("cleaned %s", directory)
 
+    def resolve_derived_parameters(
+        self, experiment: Experiment, write_files: bool = True
+    ) -> dict[str, str]:
+        """Turn derived parameters into generated files plus the ORFS variables
+        that reference them.
+
+        Currently just the target clock period, which lives in the design's SDC
+        rather than in a Makefile. The generated .sdc is written under the
+        already-mounted generated-configs directory so the container can see it
+        without another bind mount.
+
+        ``write_files=False`` computes the variables without touching the disk,
+        so ``--dry-run`` can show the *same* config a real run would use without
+        producing side effects.
+        """
+        config = self._config
+        extra: dict[str, str] = {}
+
+        period = experiment.clock_period_ns()
+        if period is None:
+            return extra
+
+        sdc_dir = config.paths.generated_configs / "sdc"
+        filename = f"{experiment.exp_id}.sdc"
+        if write_files:
+            path = write_experiment_sdc(
+                config=config,
+                experiment_id=experiment.exp_id,
+                period_ns=period,
+                output_dir=sdc_dir,
+            )
+            filename = path.name
+
+        if config.execution.mode == "docker":
+            # configs/generated is bind-mounted at /configs (see orfs.py).
+            extra["SDC_FILE"] = f"/configs/sdc/{filename}"
+        else:
+            extra["SDC_FILE"] = str(sdc_dir / filename)
+
+        if write_files:
+            logger.info(
+                "%s: target clock period %g ns -> %s",
+                experiment.exp_id, period, extra["SDC_FILE"],
+            )
+        return extra
+
     def run_one(self, experiment: Experiment) -> RunRecord:
         """Generate the config, run the flow, and persist the outcome."""
         config = self._config
@@ -193,11 +240,14 @@ class ExperimentRunner:
 
         self._clean_variant(experiment.exp_id)
 
+        extra_variables = self.resolve_derived_parameters(experiment)
+
         config_path = write_config_mk(
             experiment=experiment,
             design=config.design,
             output_dir=config.paths.generated_configs,
             common_variables=config.flow.common_variables,
+            extra_variables=extra_variables,
         )
 
         record = RunRecord(

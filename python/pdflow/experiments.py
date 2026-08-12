@@ -28,12 +28,22 @@ logger = logging.getLogger(__name__)
 _DEFAULT_ABBREVIATIONS: dict[str, str] = {
     "CORE_UTILIZATION": "util",
     "PLACE_DENSITY": "dens",
+    "CLOCK_PERIOD_NS": "clk",
     "CORE_ASPECT_RATIO": "ar",
     "CORE_MARGIN": "margin",
     "TNS_END_PERCENT": "tns",
     "CTS_CLUSTER_SIZE": "cts",
     "PLACE_DENSITY_LB_ADDON": "densadd",
 }
+
+#: Parameters that are NOT ORFS Make variables. They identify an experiment and
+#: appear in its id, but the runner translates them into generated files plus the
+#: ORFS variables that point at those files.
+#:
+#: ``CLOCK_PERIOD_NS`` lives inside the design's SDC (Tcl), not the Makefile, so
+#: it becomes a generated .sdc file plus ``SDC_FILE``. Emitting it as a Make
+#: variable would be silently ignored by ORFS.
+DERIVED_PARAMETERS: frozenset[str] = frozenset({"CLOCK_PERIOD_NS"})
 
 _SLUG_UNSAFE = re.compile(r"[^0-9a-zA-Z]+")
 
@@ -77,6 +87,24 @@ class Experiment:
         if not self.variables:
             return "(stock design defaults)"
         return ", ".join(f"{k}={v}" for k, v in sorted(self.variables.items()))
+
+    def orfs_variables(self) -> dict[str, str]:
+        """Variables that go straight into the generated config.mk.
+
+        Derived parameters are excluded; the runner turns those into generated
+        files and their corresponding ORFS variables instead.
+        """
+        return {k: v for k, v in self.variables.items() if k not in DERIVED_PARAMETERS}
+
+    def clock_period_ns(self) -> float | None:
+        """Requested target clock period, or None when this experiment sweeps none."""
+        raw = self.variables.get("CLOCK_PERIOD_NS")
+        if raw is None or raw == "":
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
 
 
 def make_experiment_id(
@@ -244,6 +272,7 @@ def render_config_mk(
     experiment: Experiment,
     design: DesignConfig,
     common_variables: Mapping[str, str] | None = None,
+    extra_variables: Mapping[str, str] | None = None,
 ) -> str:
     """Render the ORFS ``config.mk`` fragment for one experiment.
 
@@ -256,7 +285,13 @@ def render_config_mk(
     2. Overrides must come *after* the include, because the stock design config
        assigns some variables unconditionally with ``=``.
     """
-    merged: dict[str, str] = {**(common_variables or {}), **experiment.variables}
+    # Derived parameters (e.g. CLOCK_PERIOD_NS) are dropped here; the runner
+    # supplies the ORFS variables they translate into via `extra_variables`.
+    merged: dict[str, str] = {
+        **(common_variables or {}),
+        **experiment.orfs_variables(),
+        **(extra_variables or {}),
+    }
 
     lines: list[str] = [
         "# ---------------------------------------------------------------------",
@@ -291,12 +326,14 @@ def write_config_mk(
     design: DesignConfig,
     output_dir: Path,
     common_variables: Mapping[str, str] | None = None,
+    extra_variables: Mapping[str, str] | None = None,
 ) -> Path:
     """Write the experiment's generated config and return its path."""
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / experiment.config_filename()
     path.write_text(
-        render_config_mk(experiment, design, common_variables), encoding="utf-8"
+        render_config_mk(experiment, design, common_variables, extra_variables),
+        encoding="utf-8",
     )
     logger.debug("wrote generated config %s", path)
     return path
