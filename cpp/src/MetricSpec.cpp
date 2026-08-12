@@ -42,21 +42,18 @@ ScoringConfig ScoringConfig::defaults() {
   };
 
   config.metrics_ = {
-      {"wns_ns", "WNS(ns)", "timing", Direction::HigherIsBetter, 0.40, true,
+      {"wns_ns", "WNS(ns)", "timing", Direction::HigherIsBetter, 0.45, true,
        "Worst Negative Slack is the single worst timing path. It is <= 0 when a "
        "path is too slow, and 0 or positive when timing is met. Larger (closer "
        "to or above zero) is better."},
-      {"tns_ns", "TNS(ns)", "timing", Direction::HigherIsBetter, 0.30, true,
+      {"tns_ns", "TNS(ns)", "timing", Direction::HigherIsBetter, 0.35, true,
        "Total Negative Slack sums the violation of every failing endpoint. It "
        "shows how widespread the problem is, not just how bad the worst path "
        "is. It is <= 0, so larger (closer to zero) is better."},
-      {"setup_violations", "setupV", "timing", Direction::LowerIsBetter, 0.15, false,
-       "Count of endpoints failing setup (data arrives too late). Fewer is "
-       "better; zero is required to ship."},
-      {"hold_violations", "holdV", "timing", Direction::LowerIsBetter, 0.15, false,
-       "Count of endpoints failing hold (data arrives too early and races the "
-       "clock). Hold violations break the chip at any frequency, so fewer is "
-       "better and zero is mandatory."},
+      {"setup_violations", "setupV", "timing", Direction::LowerIsBetter, 0.20, false,
+       "Count of endpoints failing setup (data arrives too late). A secondary "
+       "view of what WNS and TNS already measure, so it carries less weight "
+       "than they do. Fewer is better; zero is required to ship."},
 
       {"congestion_total_usage_pct", "cong%", "congestion", Direction::LowerIsBetter, 0.60,
        true,
@@ -101,10 +98,24 @@ ScoringConfig ScoringConfig::defaults() {
        "Design Rule Check violations left after routing. Reported separately "
        "because any non-zero value makes a design unmanufacturable -- that is a "
        "pass/fail gate, not something to trade off against runtime."},
+      {"hold_violations", "holdV", "info", Direction::LowerIsBetter, 0.0, false,
+       "Count of endpoints where data arrives too early and races the clock. "
+       "Reported, not scored, for the same reason as DRC: a hold violation "
+       "breaks the chip at ANY clock frequency -- you cannot slow the clock to "
+       "fix it -- so it is a pass/fail gate rather than something to trade off "
+       "against wirelength or runtime. A correctly configured flow repairs hold "
+       "and reports zero, which is exactly why scoring it wasted weight on a "
+       "metric that never varied."},
       {"fmax_mhz", "fmax(MHz)", "info", Direction::HigherIsBetter, 0.0, false,
        "Maximum frequency implied by the critical path. Reported because it is "
        "the intuitive reading of timing, but it is a restatement of WNS and "
        "would double count if scored."},
+      {"place_density_effective", "dens(eff)", "info", Direction::HigherIsBetter, 0.0,
+       false,
+       "The placement density OpenROAD actually used, which may be higher than "
+       "requested if the request was infeasible. Reported so that experiments "
+       "whose density was clamped are visible rather than looking like "
+       "independent data points."},
       {"reached_gdsii", "GDS", "info", Direction::HigherIsBetter, 0.0, false,
        "1 when the flow produced a final GDSII layout."},
   };

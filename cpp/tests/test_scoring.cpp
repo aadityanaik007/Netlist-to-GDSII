@@ -1,5 +1,7 @@
 // Tests for the scoring model, normalisation and ranking -- the decision logic.
 
+#include <algorithm>
+#include <string>
 #include <vector>
 
 #include "TestFramework.hpp"
@@ -58,6 +60,55 @@ TEST_CASE("every default metric documents its direction") {
     CHECK(!metric.rationale.empty());
     CHECK(!metric.label.empty());
   }
+}
+
+#ifdef PDO_REPO_ROOT
+TEST_CASE("configs/weights.json matches the built-in defaults") {
+  // The scoring model is written twice -- once here in C++ so the tool works
+  // with no config file, and once in configs/weights.json so it can be
+  // re-prioritised. Duplication invites drift, so this pins them together: any
+  // change to one without the other fails here.
+  const std::string path = std::string(PDO_REPO_ROOT) + "/configs/weights.json";
+
+  ScoringConfig fromFile;
+  try {
+    fromFile = ScoringConfig::fromFile(path);
+  } catch (const std::exception& error) {
+    PDO_FAIL(std::string("could not load ") + path + ": " + error.what());
+  }
+  const ScoringConfig builtIn = ScoringConfig::defaults();
+
+  CHECK_EQ(fromFile.metrics().size(), builtIn.metrics().size());
+  for (const MetricSpec& expected : builtIn.metrics()) {
+    const auto found = std::find_if(
+        fromFile.metrics().begin(), fromFile.metrics().end(),
+        [&expected](const MetricSpec& m) { return m.key == expected.key; });
+    if (found == fromFile.metrics().end()) {
+      PDO_FAIL("configs/weights.json is missing scored metric '" + expected.key + "'");
+    }
+    CHECK(found->direction == expected.direction);
+    CHECK_NEAR(fromFile.effectiveWeight(*found), builtIn.effectiveWeight(expected), 1e-9);
+  }
+
+  // Informational metrics must match too, or the comparison table differs
+  // depending on whether --weights was passed.
+  CHECK_EQ(fromFile.informational().size(), builtIn.informational().size());
+}
+#endif
+
+TEST_CASE("hold violations are reported, not scored") {
+  // A hold violation breaks the chip at any clock frequency, so it is a
+  // pass/fail gate like DRC rather than something to trade against runtime.
+  const ScoringConfig config = ScoringConfig::defaults();
+  const auto scored = std::find_if(
+      config.metrics().begin(), config.metrics().end(),
+      [](const MetricSpec& m) { return m.key == "hold_violations"; });
+  CHECK(scored == config.metrics().end());
+
+  const auto reported = std::find_if(
+      config.informational().begin(), config.informational().end(),
+      [](const MetricSpec& m) { return m.key == "hold_violations"; });
+  CHECK(reported != config.informational().end());
 }
 
 TEST_CASE("weights are normalised, so any scale works") {

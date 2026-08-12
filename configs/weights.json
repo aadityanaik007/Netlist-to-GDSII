@@ -49,7 +49,7 @@
       "label": "WNS(ns)",
       "group": "timing",
       "direction": "higher_is_better",
-      "share": 0.40,
+      "share": 0.45,
       "required": true,
       "rationale": "Worst Negative Slack is the single worst timing path. It is <= 0 when a path is too slow, and 0 or positive when timing is met. Larger (closer to or above zero) is better."
     },
@@ -58,7 +58,7 @@
       "label": "TNS(ns)",
       "group": "timing",
       "direction": "higher_is_better",
-      "share": 0.30,
+      "share": 0.35,
       "required": true,
       "rationale": "Total Negative Slack sums the violation of every failing endpoint, showing how widespread the problem is. It is <= 0, so larger (closer to zero) is better."
     },
@@ -67,18 +67,9 @@
       "label": "setupV",
       "group": "timing",
       "direction": "lower_is_better",
-      "share": 0.15,
+      "share": 0.20,
       "required": false,
-      "rationale": "Count of endpoints where data arrives too late. Fewer is better; zero is required to ship."
-    },
-    {
-      "key": "hold_violations",
-      "label": "holdV",
-      "group": "timing",
-      "direction": "lower_is_better",
-      "share": 0.15,
-      "required": false,
-      "rationale": "Count of endpoints where data arrives too early and races the clock. Hold violations break the chip at ANY frequency, so zero is mandatory."
+      "rationale": "Count of endpoints where data arrives too late. A secondary view of what WNS and TNS already measure, so it carries less weight than they do. Fewer is better; zero is required to ship."
     },
 
     {
@@ -152,6 +143,12 @@
       "label": "DRC",
       "direction": "lower_is_better",
       "rationale": "Design Rule Check violations left after routing. Reported separately because any non-zero value makes the design unmanufacturable -- a pass/fail gate, not a tradeoff."
+    },
+    {
+      "key": "hold_violations",
+      "label": "holdV",
+      "direction": "lower_is_better",
+      "rationale": "Count of endpoints where data arrives too early and races the clock. Reported, not scored, for the same reason as DRC: a hold violation breaks the chip at ANY clock frequency -- you cannot slow the clock to fix it -- so it is a pass/fail gate rather than a tradeoff. A correctly configured flow repairs hold and reports zero."
     },
     {
       "key": "fmax_mhz",

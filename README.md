@@ -539,22 +539,39 @@ Default weights (configurable via `--weights`):
 | Runtime | 12% | Engineering iteration speed only — no effect on the chip |
 | PPA (power, area) | 5% | Cost and heat |
 
+The model exists in two places — `ScoringConfig::defaults()` in C++ so the tool
+works with no config file, and `configs/weights.json` so it can be re-prioritised.
+A C++ test asserts the two produce identical effective weights, so they cannot
+drift apart. (It caught a real drift the moment it was added.)
+
 **Direction of every metric, and why:**
 
 | Metric | Direction | Reason |
 | --- | --- | --- |
 | WNS, TNS | **higher is better** | ≤ 0 when violated, so closer to zero is better |
-| setup / hold violations | lower is better | Each is a broken path; zero is required |
+| setup violations | lower is better | Each is a path that misses timing |
 | congestion usage, overflow | lower is better | Leaves routing headroom |
 | wirelength | lower is better | Less delay and less switching power |
 | runtime | lower is better | Faster iteration (does not affect the chip) |
 | power, area | lower is better | Less heat; more dies per wafer |
-| utilization, fmax, DRC | **reported, not scored** | See below |
+| utilization, fmax, DRC, **hold violations** | **reported, not scored** | See below |
 
-Utilization is reported rather than scored because it is the *swept input*; its
-consequences already appear via congestion, wirelength and area, so scoring it
-would double count. DRC violations are a pass/fail manufacturability gate, not
-something to trade off against runtime.
+Three things are reported rather than scored, for two different reasons:
+
+- **Utilization** is the *swept input*. Its consequences already appear via
+  congestion, wirelength and area, so scoring it would double count. **fmax** is
+  a restatement of WNS, for the same reason.
+- **DRC violations** and **hold violations** are pass/fail gates. A DRC violation
+  makes the design unmanufacturable; a hold violation means data races the clock
+  and — unlike a setup violation — **you cannot fix it by slowing the clock
+  down**, so it breaks the chip at any frequency. Neither is something to trade
+  off against wirelength or runtime.
+
+> **A degenerate metric cannot change the ranking.** If every candidate has the
+> same value for a metric, all of them normalise to 1.0, so it adds the same
+> constant *c* to every score: `score = (S + c) / (W + c)`, which is monotonic in
+> `S`. The order is unaffected — a flat metric only inflates absolute scores.
+> `--explain` marks these explicitly.
 
 `--explain` prints the full model, the observed range of each metric, and the
 winner's term-by-term breakdown.
@@ -787,6 +804,17 @@ These are real and worth stating plainly.
 
 8. **Experiments run sequentially.** Fine at this scale; a larger design would
    want a process pool.
+
+9. **`congestion_overflow_total` is inert on this design.** Overflow means
+   routing tiles demanding more tracks than exist. gcd has 637 nets in a 35×35 µm
+   die with ten metal layers and peaks at ~26% track usage — it cannot exhaust
+   routing resources, so this metric is 0 everywhere. Forcing it by restricting
+   `MAX_ROUTING_LAYER` crashed OpenROAD's detailed router
+   (`drt::FlexDRWorker::initMazeCost_connFig` → abort) on every attempt, so that
+   axis was removed rather than shipped as a guaranteed failure. It is left
+   scored and inert deliberately: reclassifying it would over-fit the model to
+   one small design. Per the note above, this does not affect the ranking order.
+   Exercising it needs a bigger design, not a different parameter.
 
 ---
 

@@ -1097,6 +1097,133 @@ configurations** have completed to GDSII. 159 Python tests and 4 C++ suites pass
 
 ---
 
+## Phase 11 — Resolving Two Inert Metrics
+
+Two scored metrics were flat at zero across every run, so ~12% of the ranking
+weight was doing nothing. They turned out to be two completely different
+problems.
+
+### Step 18: Bug — the platform config silently clobbers design overrides
+
+**What I did:**
+To create real routing pressure I added `MAX_ROUTING_LAYER=metal4`, taking six
+metal layers away from the router. The result was **byte-identical** congestion
+to the unrestricted run: `21.71%` usage, `0` overflow, `59.04%` peak layer. The
+per-layer table still showed metal5–metal10 with full routing resource.
+
+Identical to the last digit is the signature of a parameter doing nothing --
+the same tell as Step 7. So I checked rather than assumed.
+
+**Root cause:**
+```
+Makefile:89              include $(DESIGN_CONFIG)          <- our generated config
+scripts/variables.mk:40  include $(PLATFORM_DIR)/config.mk <- parsed LATER
+platforms/nangate45/config.mk:76
+                         export MAX_ROUTING_LAYER = metal10   <- unconditional `=`
+```
+The platform config is included *after* the design config and assigns
+unconditionally, so it overwrites the design's value. This is the mirror image of
+Step 5: there, overrides had to come *after* the design config's `include`; here,
+**no position inside `config.mk` can win at all**, because the clobbering happens
+in a file parsed afterwards.
+
+**The fix:** pass every override on the **make command line** as well. GNU Make
+gives command-line variable assignments the highest precedence of all -- they
+beat unconditional `=` in any makefile. `config.mk` remains the human-readable
+record of the experiment; the command line guarantees precedence.
+
+**What this means:**
+Make has a precedence ladder, and "later assignment wins" is only true *within*
+the same precedence level. Command-line variables sit above everything. When a
+build system composes several config files you do not control, writing your
+override into one of them is a bet on include order.
+
+**Proof it worked:**
+After the fix the same experiment stopped being a no-op and started failing
+loudly instead -- `[ERROR ODB-0137] In argument -clock_layers, min routing layer
+is greater than max routing layer` -- because nangate45 pins the clock to metal4
+and the new ceiling was metal4. A parameter that changes behaviour is a parameter
+that is being read. Regression test:
+`test_overrides_are_also_passed_on_the_make_command_line`.
+
+---
+
+### Step 19: Hold violations are a gate, not a tradeoff; overflow is design-limited
+
+**`hold_violations` — a modelling error of mine.**
+It was scored at 6.75% of total weight. But I had already argued, for
+`drc_violations`, that a pass/fail gate does not belong in a tradeoff model:
+
+> "any non-zero value makes a design unmanufacturable -- that is a pass/fail
+> gate, not something to trade off against runtime."
+
+A hold violation is *at least* as absolute: data arrives too early and races the
+clock, and unlike a setup violation **you cannot fix it by slowing the clock
+down**. It breaks the chip at any frequency. Scoring it against wirelength was
+inconsistent with my own model.
+
+Moved to `informational`, and the timing group's shares rebalanced onto metrics
+that do vary: WNS 0.45, TNS 0.35, setup violations 0.20.
+
+**`congestion_overflow_total` — not a modelling error, a design limit.**
+Overflow means routing tiles demanding more tracks than physically exist. gcd has
+637 nets in a 35x35 um die with ten metal layers and peaks at ~26% track usage.
+It cannot exhaust routing resources. I tried to force it (Step 18) and OpenROAD's
+detailed router aborted in `drt::FlexDRWorker::initMazeCost_connFig()` on all
+three attempts.
+
+So this one is **left scored and left inert**, documented rather than
+engineered around. Reclassifying it would be over-fitting the model to one small
+design; on a design that genuinely congests it is a metric you very much want.
+
+**The important correction:** I had said the inert weight meant "12% of the
+weight is currently inert" as though it distorted the ranking. It does not. For a
+degenerate metric every candidate normalises to 1.0, so it adds the same constant
+to every score:
+
+```
+score = (S + c) / (W + c)
+```
+which is monotonic in `S`. **The ordering is unaffected** -- a degenerate metric
+can only inflate absolute scores, never reorder candidates.
+
+**Proof it worked:**
+Re-ranking after moving `hold_violations` out left the order **identical**
+(positions 1–10 unchanged), which is exactly what the algebra predicts. What did
+change is the spread: `clk0p30` went from being compressed upward to **0.0800**,
+and the range widened from 0.46–0.99 to **0.08–0.99**. Same decision, more
+honest presentation.
+
+The consistency test added here also immediately earned its keep: it caught
+`configs/weights.json` and the C++ built-in defaults having *already* drifted --
+`place_density_effective` existed only in the JSON. Test:
+`configs/weights.json matches the built-in defaults`.
+
+---
+
+## Phase 11 Summary
+
+**What works now:** the timing group's weight sits entirely on metrics that vary;
+`hold_violations` and `drc_violations` are consistently classified as pass/fail
+gates; every override reliably reaches ORFS regardless of include order; and the
+two duplicated copies of the scoring model are pinned together by a test.
+161 Python tests and 4 C++ suites pass.
+
+**What I learned:**
+- Make's precedence ladder, and that "later wins" only holds within a level.
+- A degenerate metric cannot change ranking order -- only inflate scores.
+- Duplicated configuration drifts silently unless a test forbids it.
+
+**What remains:** exercising `congestion_overflow_total` needs a larger design
+(`ibex`, `aes`), not a different parameter.
+
+**Known limitations:**
+- Restricting `MAX_ROUTING_LAYER` crashes OpenROAD's detailed router on gcd, so
+  that axis is documented and removed rather than shipped.
+- `congestion_overflow_total` remains inert on this design.
+
+---
+
 ## Closing summary
 
 **End-to-end, verified:**
