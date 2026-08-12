@@ -897,6 +897,206 @@ there is no coverage measurement.
 
 ---
 
+## Phase 8 — Target Clock Period
+
+### Step 15: Make timing actually discriminate
+
+**What I did:**
+Added `CLOCK_PERIOD_NS` as a third swept parameter, and with it the ability to
+generate a per-experiment SDC.
+
+**Why I did it:**
+This was the biggest real weakness in the project. Every configuration was
+hitting `WNS = TNS = 0`, so the timing group -- **45% of the ranking weight** --
+was degenerate: every candidate scored 1.0 and timing could not separate anyone.
+The ranking was really being decided by congestion, wirelength and runtime.
+Utilization and density do not stress timing on a design this small; the clock
+constraint does.
+
+**What this means:**
+Utilization and density are plain ORFS Make variables. The clock period is not --
+it lives inside the design's **SDC** (Synopsys Design Constraints), which is Tcl:
+
+```tcl
+set clk_period 0.46
+```
+
+Everything else in that file (input/output delays, clock latency) is computed
+from that variable, so substituting one number rescales the whole constraint set
+consistently. An SDC is how you tell the tools "this chip must run at this
+speed".
+
+**Decision recorded — how to change the clock period:**
+- *Option A:* set `ABC_CLOCK_PERIOD_IN_PS`. Rejected -- it only affects
+  synthesis, leaving place-and-route and STA on the old constraint.
+- *Option B (selected):* generate a modified copy of the design's SDC and point
+  `SDC_FILE` at it.
+- *Why:* ORFS derives `clock_period.txt` from `SDC_FILE` and feeds it to ABC
+  (`Makefile:257`, `scripts/synth_preamble.tcl:219`), so overriding the SDC
+  re-targets **synthesis as well as** place-and-route. One change, consistent
+  everywhere.
+- *Tradeoff:* the generator has to understand the design's SDC. It requires the
+  ORFS `set clk_period` convention and **raises** if that line is absent, rather
+  than silently returning the file unchanged -- the Step 7 lesson applied
+  deliberately.
+
+`CLOCK_PERIOD_NS` is modelled as a **derived parameter**: it identifies an
+experiment and appears in its id, but it is never emitted into `config.mk`
+(ORFS would ignore it). The runner translates it into a generated `.sdc` plus
+`SDC_FILE`.
+
+**A bug I fixed on the way:** `--dry-run` printed a config *without* `SDC_FILE`,
+because derived-parameter resolution happened inside `run_one`. A preview that
+differs from what actually runs is worse than no preview, so resolution now takes
+a `write_files=False` mode the dry run uses to show the real config with no side
+effects.
+
+**Proof it worked** — real sign-off timing, all from `6_finish.rpt`:
+
+| Configuration | clock (ns) | WNS (ns) | TNS (ns) | setup violations |
+| --- | ---: | ---: | ---: | ---: |
+| stock_defaults | 0.46 | 0.00 | 0.00 | 0 |
+| clk0p40 | 0.40 | **-0.03** | **-0.84** | **45** |
+| clk0p35 | 0.35 | **-0.07** | **-2.83** | **47** |
+| clk0p30 | 0.30 | **-0.13** | **-5.07** | **49** |
+
+Monotonic in the right direction. The ranking spread widened from 0.65–0.91 to
+0.40–0.99, and the timing-violating runs now sort to the bottom
+(`clk0p40` 0.5919, `clk0p35` 0.4633) instead of being indistinguishable.
+
+The PPA tradeoff also became visible: chasing the tighter clock pushed **power
+from 0.00245 W to 0.00422 W** and **area from 683 to 870 um^2**, because the
+tools inserted larger cells and more buffers. Nobody asked for that — it fell out
+of the measurement.
+
+---
+
+## Phase 9 — Live Execution Progress
+
+### Step 16: Probe progress from the filesystem, not from stdout
+
+**What I did:**
+Added `pdflow/progress.py`, which reports which physical-design stage a run is
+currently on:
+
+```
+✓ Synthesis: Complete  (2.3s)
+✓ Floorplanning: Complete  (3.7s)
+✓ Placement: Complete  (9.3s)
+✓ Clock Tree Synthesis: Complete  (10.9s)
+▶ Routing: Running
+· Timing Analysis: Pending
+```
+
+**Decision recorded — where progress comes from:**
+- *Option A:* parse the child process's stdout. Rejected -- it is buffered, it is
+  gone if the UI reloads, and it couples the progress model to log wording.
+- *Option B (selected):* probe the output directory. ORFS copies a canonical
+  artifact at the end of each major stage (`1_synth.odb`, `2_floorplan.odb`,
+  `3_place.odb`, `4_cts.odb`, `5_route.odb`, `6_final.gds`) and writes each
+  stage's log as it starts. A stage with a log but no artifact is *running*.
+- *Why:* it is **stateless**. Any process can read progress at any time,
+  including after a browser refresh, with no shared memory or IPC.
+- *Tradeoff:* it depends on ORFS's artifact naming, which is isolated to one
+  table in `progress.py`.
+
+**What this means:**
+An empty artifact does not count as complete -- a file can exist while it is
+still being written. And a running stage gets half credit in the progress
+fraction, because routing alone is over half the wall-clock time and the bar
+would otherwise appear frozen for a minute.
+
+**Proof it worked:**
+Polled a real in-flight run and got exactly the output above, with CTS reporting
+`10.9s` at the tightened clock versus `2.6s` at the stock clock -- visible
+evidence of the constraint biting, from the progress tracker itself.
+
+---
+
+## Phase 10 — Streamlit UI
+
+### Step 17: A small UI over the existing pipeline
+
+**What I did:**
+Built `ui/app.py`: three areas (Input, Execution Progress, Results), a
+recommendation line, and a comparison table across all previous runs.
+
+**Why I did it:**
+Everything the pipeline can do was reachable only from the command line. The UI
+makes the tradeoff explorable.
+
+**The most important design constraint: the UI computes nothing.** It calls the
+same `pdflow` orchestration and shells out to the **same `pd_analyzer` binary**
+the command line uses, then displays the JSON it produced. Re-implementing
+scoring in Python would have been easier and would have meant the number on
+screen was not provably the number the C++ engine computed.
+
+**Two real problems, and their fixes:**
+
+1. *Threads and session state.* The flow takes 1–3 minutes, so it has to run on a
+   background thread or the UI freezes. My first version had the worker write to
+   `st.session_state` -- which is bound to Streamlit's script-run context and is
+   not safe to touch from a thread that has none. Fixed with a plain `RunHandle`
+   object: session state holds the handle, and the worker mutates only that
+   object's fields.
+
+2. *Re-ranking on every poll.* The results panel re-collects metrics and launches
+   the analyzer container. With a 2-second poll loop that meant a container
+   launch every 2 seconds. Fixed with `@st.cache_data` keyed on
+   `(experiment_id, finished_at)` for each successful run -- the expensive work
+   only redoes itself when a run actually completes, not on every widget
+   interaction.
+
+**Netlist upload** uses ORFS's `SYNTH_NETLIST_FILES`, which skips synthesis and
+uses the supplied netlist directly. The UI states the real constraints: it must
+already be synthesized to Nangate45 cells with a matching top module, and because
+synthesis is skipped the clock period then affects place-and-route and STA only.
+
+**Proof it worked:**
+The app serves (`/_stcore/health` → `200 ok`) and the full script body executes
+cleanly in bare mode (exit 0, no traceback) including the Docker analyzer call.
+The analyzer bridge produces, from real data:
+
+> **util50_dens0p85** provides the best overall tradeoff (score 0.9868, +0.0119
+> vs util50_dens0p7). It is the best of the 10 configurations on congestion,
+> wirelength and area.
+
+Note it names only metrics that actually *differentiated* the candidates -- a
+metric everything tied on is scored 1.0 for everyone and would be a false reason.
+
+Also fixed a live deprecation: `use_container_width` was scheduled for removal
+after 2025-12-31 and today is past that, so it is now `width="stretch"`.
+
+---
+
+## Phases 8–10 Summary
+
+**What works now:**
+Three swept parameters (core utilization, placement density, target clock
+period), live per-stage progress, and a Streamlit UI that runs the flow, streams
+progress, and shows a ranked comparison across all previous runs. **10
+configurations** have completed to GDSII. 159 Python tests and 4 C++ suites pass.
+
+**What I learned:**
+- Timing constraints live in the SDC, not the Makefile, and changing one number
+  there rescales the whole constraint set.
+- Chasing a tighter clock costs power and area -- the PPA tradeoff, measured
+  rather than described.
+- Filesystem-probed progress is stateless and survives a UI reload.
+- Streamlit's session state is not thread-safe; background work needs its own
+  object.
+
+**What remains:** nothing structural.
+
+**Known limitations:**
+- Netlist upload requires a Nangate45-synthesized netlist with a matching top
+  module, and skips synthesis.
+- Runs are sequential; the UI runs one flow at a time.
+- The clock-period generator requires the ORFS `set clk_period` SDC convention
+  (it raises rather than silently no-op if absent).
+
+---
+
 ## Closing summary
 
 **End-to-end, verified:**
@@ -912,18 +1112,26 @@ there is no coverage measurement.
    and explains its reasoning.
 5. A second C++ engine builds the circuit graph (569 cells, 637 nets), audits it,
    and reports fanout, HPWL and dense regions.
-6. A static dashboard visualises the comparison.
-7. 121 Python tests and 4 C++ suites pass.
+6. A static dashboard visualises the comparison, and a Streamlit UI runs the
+   flow interactively with live per-stage progress.
+7. 159 Python tests and 4 C++ suites pass.
 
-**The three most valuable things in this journal** are not features -- they are
-the bugs in Steps 7, 8 and 13, because each produced output that *looked
+**10 configurations** have completed to GDSII across three swept parameters
+(core utilization, placement density, target clock period).
+
+**The four most valuable things in this journal** are not features -- they are
+the defects in Steps 7, 8, 13 and 15, because each produced output that *looked
 completely correct*:
 
-- a swept parameter that silently did nothing,
-- a "successful" rerun that measured nothing and reported a 3-second runtime,
-- a chart that asserted a relationship the data did not contain.
+- a swept parameter that silently did nothing (Step 7),
+- a "successful" rerun that measured nothing and reported a 3-second runtime
+  (Step 8),
+- a chart that asserted a relationship the data did not contain (Step 13),
+- a 45%-weighted metric that could not discriminate at all, so the ranking was
+  quietly decided by the other 55% (Step 15).
 
-None would have been caught by the code failing. All three were caught by
-checking whether the *result* made sense.
+None would have been caught by the code failing -- every one of them ran cleanly
+and produced plausible numbers. All four were caught by checking whether the
+*result* made sense.
 
 ---

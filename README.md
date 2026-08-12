@@ -17,6 +17,15 @@ Gate-level netlist
    Automated experiment sweep ─▶ Metric extraction ─▶ C++ ranking ─▶ Best config
 ```
 
+**Quick start** (after [setup](#setup)):
+
+```bash
+streamlit run ui/app.py
+```
+
+Pick a core utilization, placement density and target clock period, press
+**Run Flow**, and watch the design go through each physical-design stage.
+
 ---
 
 ## Who did what (read this first)
@@ -31,8 +40,9 @@ This distinction matters, so it comes before anything else.
 | Report parsing and metric extraction | This project (`python/pdflow/parsers.py`) |
 | C++ ranking engine — validation, normalisation, weighting, selection | This project (`cpp/`) |
 | C++ netlist graph, fanout/HPWL/density analysis, Verilog + DEF parsers | This project (`cpp/`) |
+| Streamlit UI, live stage progress, SDC generation | This project (`ui/`, `python/pdflow/`) |
 | Dashboard and plots | This project (`python/pdflow/dashboard.py`) |
-| Tests (121 Python + 4 C++ suites) | This project |
+| Tests (159 Python + 4 C++ suites) | This project |
 
 Every number in this README was produced by running this project on this
 machine. Nothing is illustrative or estimated. Where a result is unimpressive or
@@ -257,6 +267,28 @@ Congestion rises monotonically with utilization — a clean, real trend. Wirelen
 and runtime are noisier, because at this design size other effects are the same
 order of magnitude as the trend. That is an honest result, not a tidy one.
 
+### The clock period is the parameter that really bites
+
+Utilization and density barely move timing on a design this small. Asking for a
+**faster clock** does. Every number below is from `6_finish.rpt`:
+
+| Target clock | WNS | TNS | Setup violations | Power | Area | Runtime |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.46 ns (stock) | 0.00 | 0.00 | 0 | 0.00245 W | 683 um² | 62 s |
+| 0.40 ns | −0.03 | −0.84 | 45 | 0.00344 W | 820 um² | 147 s |
+| 0.35 ns | −0.07 | −2.83 | 47 | 0.00422 W | 870 um² | 143 s |
+| 0.30 ns | −0.13 | −5.07 | 49 | — | — | 189 s |
+
+Two things worth noticing, both of which the project measured rather than
+assumed:
+
+- **TNS degrades far faster than WNS.** The worst path only got 0.10 ns worse,
+  but the *total* violation grew six-fold — the failure spread across many more
+  paths. This is exactly why both metrics are reported.
+- **Chasing timing costs power and area.** Power rose 72% and area 27% as the
+  tools inserted bigger cells and more buffers to try to make the clock. That is
+  the PPA tradeoff, visible in real numbers.
+
 ---
 
 ## Project architecture
@@ -273,13 +305,18 @@ netlist-to-gdsii-optimizer/
 │   ├── collect_metrics.py   # parse reports -> CSV/JSON
 │   ├── build_cpp.py         # build + test the C++ (in Docker or natively)
 │   └── make_dashboard.py    # plots + HTML
+├── ui/
+│   └── app.py               # Streamlit UI (input / progress / results)
 ├── python/pdflow/           # the orchestration library
 │   ├── config.py            # typed config (dataclasses, no hardcoded paths)
 │   ├── experiments.py       # matrix expansion, config generation
+│   ├── sdc.py               # per-experiment timing constraints (clock period)
 │   ├── orfs.py              # launching OpenROAD (docker | native)
 │   ├── runner.py            # orchestration, status.json, resume
+│   ├── progress.py          # live per-stage progress, probed from the filesystem
 │   ├── parsers.py           # pure text -> metric functions
 │   ├── metrics.py           # collection, validation, export
+│   ├── analyzer.py          # bridge to the C++ pd_analyzer binary
 │   ├── paths.py             # ORFS directory layout
 │   └── dashboard.py         # matplotlib plots + static HTML
 ├── cpp/
@@ -317,12 +354,12 @@ two applications and the test suites link against the identical code.
 ### Requirements
 
 - **Docker** with Linux containers (Docker Desktop on Windows/macOS is fine)
-- **Python 3.10+** with `pyyaml`, `matplotlib`, `pytest`
+- **Python 3.10+**
 - ~6 GB disk for the OpenROAD image
 - **No local C++ toolchain needed** — the build runs in the container
 
 ```bash
-pip install pyyaml matplotlib pytest
+pip install -r requirements.txt
 docker pull openroad/orfs:latest       # ~4.6 GB
 ```
 
@@ -384,17 +421,30 @@ sweep:
 extra:
   - name: stock_defaults
     variables: {}
+  # Target clock period: the parameter that actually stresses timing.
+  - name: clk0p40
+    variables: {CLOCK_PERIOD_NS: 0.40}
+  - name: clk0p35
+    variables: {CLOCK_PERIOD_NS: 0.35}
 ```
 
 Run it:
 ```bash
-python scripts/run_experiments.py              # ~8 min for 7 configurations
+python scripts/run_experiments.py                  # ~15 min for 10 configurations
 python scripts/run_experiments.py --rerun-failed   # retry only failures
 python scripts/run_experiments.py --force --only util50_dens0p7
 ```
 
 **Adding a parameter needs no code change** — add an axis. Any ORFS variable
 works (`CORE_ASPECT_RATIO`, `CTS_CLUSTER_SIZE`, `TNS_END_PERCENT`, …).
+
+> **`CLOCK_PERIOD_NS` is special.** It is not an ORFS Make variable — the clock
+> lives inside the design's SDC (Tcl). The runner generates a modified SDC
+> (`set clk_period 0.35`) and points `SDC_FILE` at it. Because ORFS derives
+> `clock_period.txt` from `SDC_FILE` and feeds it to ABC, this re-targets
+> **synthesis as well as** place-and-route. If a design's SDC lacks the
+> `set clk_period` convention, generation *raises* rather than silently producing
+> an unchanged file.
 
 > **Why `PLACE_DENSITY_LB_ADDON: ""` is required.** ORFS checks
 > `PLACE_DENSITY_LB_ADDON` first and, when it is set, ignores `PLACE_DENSITY`
@@ -417,8 +467,11 @@ util60_dens0p85          success      0.0000     0.0000      3643   22.32     71
 util70_dens0p7           success      0.0000     0.0000      3602   25.87     69.9
 util70_dens0p85          success      0.0000     0.0000      3602   25.87     83.2
 stock_defaults           success      0.0000     0.0000      3625   21.71     62.0
+clk0p40                  success     -0.0300    -0.8400      4218   24.99    147.2
+clk0p35                  success     -0.0700    -2.8300      4400   24.15    143.1
+clk0p30                  success     -0.1300    -5.0700      5048   26.43    189.0
 
-7 experiment(s), 48 distinct metrics
+10 experiment(s), 48 distinct metrics
 ```
 
 ---
@@ -448,18 +501,24 @@ docker run --rm -v "$PWD:/src" -w /src openroad/orfs:latest \
 ### `pd_analyzer` — rank the configurations
 
 ```
-rank  configuration     score  WNS(ns)  cong%  WL(um)  time(s)  power(W)  area(um2)  util%  DRC
-------------------------------------------------------------------------------------------------
-   1  util50_dens0p85  0.9140   0.0000  18.59    3532    75.89  0.002450        683  56.00    0
-   2  stock_defaults   0.7903   0.0000  21.71    3625    62.03  0.002450        683  63.00    0
-   3  util50_dens0p7   0.7742   0.0000  18.89    3626    71.60  0.002450        685  56.00    0
-   4  util70_dens0p7   0.7222   0.0000  25.87    3602    69.85  0.002440        683  78.00    0
-   5  util60_dens0p7   0.6943   0.0000  22.46    3611    74.47  0.002480        687  69.00    0
-   6  util60_dens0p85  0.6570   0.0000  22.32    3643    71.13  0.002480        689  70.00    0
-   7  util70_dens0p85  0.6465   0.0000  25.87    3602    83.21  0.002440        683  78.00    0
+rank  configuration     score  WNS(ns)  TNS(ns)  setupV  cong%  WL(um)  time(s)  power(W)  area(um2)
+-----------------------------------------------------------------------------------------------------
+   1  util50_dens0p85  0.9868   0.0000   0.0000       0  18.59    3532    75.89  0.002450        683
+   2  util50_dens0p7   0.9749   0.0000   0.0000       0  18.89    3626    71.60  0.002450        685
+   3  stock_defaults   0.9411   0.0000   0.0000       0  21.71    3625    62.03  0.002450        683
+   4  util60_dens0p85  0.9202   0.0000   0.0000       0  22.32    3643    71.13  0.002480        689
+   5  util60_dens0p7   0.9189   0.0000   0.0000       0  22.46    3611    74.47  0.002480        687
+   6  util70_dens0p7   0.8729   0.0000   0.0000       0  25.87    3602    69.85  0.002440        683
+   7  util70_dens0p85  0.8602   0.0000   0.0000       0  25.87    3602    83.21  0.002440        683
+   8  clk0p40          0.5919  -0.0300  -0.8400      45  24.99    4218   147.19  0.003440        820
+   9  clk0p35          0.4633  -0.0700  -2.8300      47  24.15    4400   143.09  0.004220        870
 
 BEST CONFIGURATION: util50_dens0p85
 ```
+
+The three clock-constrained runs sort to the bottom because they miss timing —
+which is the 45% weight doing its job. Without a clock sweep every candidate ties
+at WNS = 0 and timing contributes nothing to the ordering.
 
 **How the score works.** Raw metrics are in incompatible units — nanoseconds,
 microns, watts, seconds, percentages. Summing them directly would let a
@@ -563,7 +622,54 @@ Entirely normal, and correctly distinguished from an error.
 
 ---
 
+## The UI
+
+```bash
+streamlit run ui/app.py
+```
+
+A single page with three areas. It is deliberately thin: it calls the same
+`pdflow` orchestration and shells out to the **same `pd_analyzer` binary** the
+command line uses. No metric is computed in the UI and no scoring logic is
+duplicated — the number on screen is provably the number the C++ engine produced.
+
+**1. Input** (sidebar) — design selector, optional netlist upload, and three
+parameters: core utilization, placement density, target clock period. The
+experiment id updates live (`util50_dens0p85_clk0p46`), and it warns if that
+configuration already ran.
+
+**2. Execution Progress** — the current physical-design stage, updated every two
+seconds while the flow runs:
+
+```
+✓ Synthesis      ✓ Floorplanning   ✓ Placement    ✓ Clock Tree Synthesis   ▶ Routing    · Timing Analysis
+  Complete (2.3s)  Complete (3.7s)   Complete (9.3s)  Complete (10.9s)        Running…     Pending
+```
+
+Progress is **probed from the filesystem**, not parsed from stdout: ORFS copies a
+canonical artifact at the end of each stage (`3_place.odb`, `4_cts.odb`, …), so a
+stage with a log but no artifact is running. That makes progress stateless — it
+survives a browser reload, and any process can read it.
+
+**3. Results** — this run's metrics, a recommendation, and a comparison table
+across every previous run, ranked by the C++ engine.
+
+> **util50_dens0p85** provides the best overall tradeoff (score 0.9868, +0.0119
+> vs util50_dens0p7). It is the best of the 10 configurations on congestion,
+> wirelength and area.
+
+The recommendation names only metrics that actually *differentiated* the
+candidates. A metric everything tied on is normalised to 1.0 for everyone, so
+citing it as a reason would be false.
+
+**Netlist upload** uses ORFS's `SYNTH_NETLIST_FILES`, which skips synthesis and
+uses your netlist directly. It must already be synthesized to Nangate45 standard
+cells with the same top module name as the selected design; because synthesis is
+skipped, the clock period then affects place-and-route and timing analysis only.
+
 ## Visualization
+
+For a static report instead of the interactive UI:
 
 ```bash
 python scripts/make_dashboard.py --open
@@ -608,12 +714,12 @@ OpenROAD also writes static images without any GUI, in
 ## Testing
 
 ```bash
-python -m pytest              # 121 tests
+python -m pytest              # 159 tests
 python scripts/build_cpp.py   # builds + runs 4 C++ CTest suites
 ```
 
 ```
-121 passed in 3.83s
+159 passed in 4.79s
 100% tests passed, 0 tests failed out of 4
 ```
 
@@ -640,13 +746,14 @@ reverting makes it pass again.
 
 These are real and worth stating plainly.
 
-1. **Timing does not discriminate in these results.** Every configuration
-   achieved WNS = TNS = 0, so the timing group — 45% of the weight — is
-   *degenerate*: all candidates score 1.0 and it cannot separate them. The
-   ranking is decided by congestion, wirelength, runtime and PPA. `gcd` is tiny
-   (569 cells) and loosely constrained. A larger design would exercise timing
-   properly. `--explain` labels degenerate metrics explicitly rather than hiding
-   this.
+1. **Timing only discriminates when you sweep the clock.** Core utilization and
+   placement density alone do not stress timing on a design this small — every
+   such configuration achieves WNS = TNS = 0, leaving the timing group (45% of
+   the weight) *degenerate*: all candidates score 1.0 and it cannot separate
+   them. Sweeping `CLOCK_PERIOD_NS` fixes this (see the table above), but if you
+   only vary utilization and density, the ranking is effectively decided by the
+   other 55%. `--explain` labels degenerate metrics explicitly rather than hiding
+   it.
 
 2. **Logic equivalence checking is disabled** (`LEC_CHECK=0`). The bundled
    `kepler-formal` binary is compiled with **AVX-512** and dies with `SIGILL` on
